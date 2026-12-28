@@ -1,0 +1,52 @@
+name: Site and launcher mirror
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: echo86-site
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Prepare public site and verify game package
+        run: |
+          set -eu
+          mkdir -p public
+          cp index.html Echo86-Player.zip public/
+          for f in *.webp *.woff2 *.txt *.mp4 lite.html *.svg; do
+            if [ -f "$f" ]; then cp "$f" public/; fi
+          done
+          api="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' "$api/feed.json" -o public/feed.json
+          sha=$(jq -er '.[0].sha | select(test("^[0-9a-f]{64}$"))' public/feed.json)
+          size=$(jq -er '.[0].size | select(.>0 and .<900000000)' public/feed.json)
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --max-filesize "$size" "$api/Release.zip" -o game.zip
+          echo "$sha  game.zip" | sha256sum -c -
+          test "$(stat -c %s game.zip)" = "$size"
+          mkdir -p "public/content/$sha"
+          split -b 4194304 -d -a 4 game.zip "public/content/$sha/part-"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
